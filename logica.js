@@ -1,0 +1,305 @@
+// Lógica pura de la encuesta del tablet: pantallas, sesión, armado del envío, reintento y cola.
+//
+// Sin build y sin módulos: el navegador carga este archivo con <script> y las pruebas lo cargan
+// con node:vm (test/encuesta.test.js), igual que src/compartido. Por eso todo va con `var` y
+// funciones globales. Nada aquí toca el DOM, fetch ni localStorage directamente: app.js le pasa
+// esas piezas (`post`, `almacen`) para que se puedan probar con falsos.
+
+var CLAVES = {
+  secreto: 'encuesta.secreto',
+  urlBackend: 'encuesta.url_backend',
+  payload: 'encuesta.payload', // copia local de la última definición (capa 3 de respaldo)
+  cola: 'encuesta.cola',
+  secretoRechazado: 'encuesta.secreto_rechazado',
+};
+
+var LARGO_TEXTO_POR_DEFECTO = 500; // el mismo valor por defecto de max_largo_texto en el backend
+
+// ── Definición ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Arma las pantallas desde el payload de GET ?recurso=config. El payload ya trae grupos y
+ * preguntas activas, ordenados. La pantalla 0 es la de staff; las demás son de la clienta,
+ * en orden de número (no tienen que ser consecutivas).
+ *
+ * Devuelve { staff: Pantalla|null, clienta: [Pantalla] }, con
+ * Pantalla = { numero, grupos: [{ id, etiqueta, mostrarTitulo, preguntas }] }.
+ */
+function armarPantallas(payload) {
+  var porGrupo = {};
+  payload.preguntas.forEach(function (q) { (porGrupo[q.grupo] = porGrupo[q.grupo] || []).push(q); });
+
+  var porNumero = {};
+  payload.grupos.forEach(function (g) {
+    var preguntas = porGrupo[g.id] || [];
+    if (!preguntas.length) return;
+    var p = porNumero[g.pantalla] = porNumero[g.pantalla] || { numero: g.pantalla, grupos: [] };
+    // El título sobra con una sola pregunta: repetiría el enunciado.
+    p.grupos.push({ id: g.id, etiqueta: g.etiqueta, mostrarTitulo: preguntas.length >= 2, preguntas: preguntas });
+  });
+
+  var numeros = Object.keys(porNumero).map(Number).sort(function (a, b) { return a - b; });
+  return {
+    staff: porNumero[0] || null,
+    clienta: numeros.filter(function (n) { return n !== 0; }).map(function (n) { return porNumero[n]; }),
+  };
+}
+
+function idsDePantalla(pantalla) {
+  var ids = [];
+  if (pantalla) pantalla.grupos.forEach(function (g) { g.preguntas.forEach(function (q) { ids.push(q.id); }); });
+  return ids;
+}
+
+/** Tope de una respuesta abierta: el menor entre el de la pregunta y max_largo_texto. */
+function maxLargo(pregunta, config) {
+  var global = Number(config && config.max_largo_texto);
+  var max = global > 0 ? global : LARGO_TEXTO_POR_DEFECTO;
+  var propio = Number(pregunta.config && pregunta.config.max_largo);
+  return propio > 0 && propio < max ? propio : max;
+}
+
+// ── Sesión: una encuesta en curso en el tablet ─────────────────────────────────────────────
+//
+// paso: 'staff' → 'clienta' → 'enviando'. Una sesión nueva por cada clienta: nada de la
+// anterior sobrevive (privacidad en el dispositivo).
+
+function crearSesion(payload) {
+  var pantallas = armarPantallas(payload);
+  var preguntas = {};
+  payload.preguntas.forEach(function (q) { preguntas[q.id] = q; });
+  return {
+    payload: payload,
+    pantallas: pantallas,
+    preguntas: preguntas,
+    idsStaff: idsDePantalla(pantallas.staff),
+    paso: 'staff',
+    indice: 0, // pantalla de la clienta en curso
+    valores: {},
+    id_envio: null,
+  };
+}
+
+/** Guarda una respuesta. null, undefined o '' la borran. */
+function responder(sesion, idPregunta, valor) {
+  if (valor === null || valor === undefined || valor === '') delete sesion.valores[idPregunta];
+  else sesion.valores[idPregunta] = valor;
+}
+
+/** Servicio y estilista son lo único obligatorio: sin ellos el abandono y el rechazo no miden nada. */
+function staffCompleto(sesion) {
+  return sesion.idsStaff.length > 0 && sesion.idsStaff.every(function (id) {
+    return sesion.valores[id] !== undefined;
+  });
+}
+
+/** «Entregar a la clienta». El id_envio se fija al salir de la pantalla de staff. */
+function entregar(sesion, idEnvio) {
+  if (sesion.paso !== 'staff' || !staffCompleto(sesion) || !sesion.pantallas.clienta.length) return false;
+  sesion.id_envio = idEnvio;
+  sesion.paso = 'clienta';
+  sesion.indice = 0;
+  return true;
+}
+
+function pantallaActual(sesion) {
+  return sesion.paso === 'staff' ? sesion.pantallas.staff : sesion.pantallas.clienta[sesion.indice];
+}
+
+function indicador(sesion) {
+  return (sesion.indice + 1) + ' de ' + sesion.pantallas.clienta.length;
+}
+
+function esUltima(sesion) {
+  return sesion.indice === sesion.pantallas.clienta.length - 1;
+}
+
+function siguiente(sesion) {
+  if (sesion.paso !== 'clienta' || esUltima(sesion)) return false;
+  sesion.indice++;
+  return true;
+}
+
+/** Atrás solo entre pantallas de la clienta: nunca vuelve a la de staff. */
+function atras(sesion) {
+  if (sesion.paso !== 'clienta' || sesion.indice === 0) return false;
+  sesion.indice--;
+  return true;
+}
+
+function respuestasDe(sesion, ids) {
+  var config = sesion.payload.config || {};
+  var salida = [];
+  ids.forEach(function (id) {
+    var v = sesion.valores[id];
+    if (v === undefined) return;
+    var q = sesion.preguntas[id];
+    if (q && (q.tipo === 'texto_largo' || q.tipo === 'texto_corto')) {
+      v = String(v).trim().slice(0, maxLargo(q, config));
+      if (!v) return;
+    }
+    salida.push({ id_pregunta: id, valor: v });
+  });
+  return salida;
+}
+
+/**
+ * Cuerpo del POST, sin el secreto: el secreto se agrega al mandar (mandarEnvio), así lo que
+ * queda en la cola sirve aunque después se cambie el secreto con ?configurar=1.
+ * En un abandono o un rechazo viajan solo las preguntas de staff.
+ */
+function armarEnvio(sesion, estado) {
+  var ids = idsDePantalla(sesion.pantallas.staff);
+  if (estado === 'ok') sesion.pantallas.clienta.forEach(function (p) { ids = ids.concat(idsDePantalla(p)); });
+  return {
+    id_envio: sesion.id_envio,
+    version_encuesta: sesion.payload.version_encuesta,
+    origen: 'tablet',
+    estado: estado,
+    respuestas: respuestasDe(sesion, ids),
+  };
+}
+
+/**
+ * «Enviar». Devuelve el envío la primera vez y null en adelante: un doble toque no puede
+ * armar dos envíos. Si aun así el mismo id_envio llega dos veces, el backend lo ignora.
+ */
+function confirmarEnvio(sesion) {
+  if (sesion.paso !== 'clienta') return null;
+  sesion.paso = 'enviando';
+  return armarEnvio(sesion, 'ok');
+}
+
+/** Venció la inactividad. Solo hay abandono si la clienta ya tenía el tablet. */
+function abandonar(sesion) {
+  if (sesion.paso !== 'clienta') return null;
+  sesion.paso = 'enviando';
+  return armarEnvio(sesion, 'abandonado');
+}
+
+/** «No quiso responder». También sale de la pantalla de staff, así que fija su id_envio. */
+function rechazar(sesion, idEnvio) {
+  if (sesion.paso !== 'staff' || !staffCompleto(sesion)) return null;
+  sesion.id_envio = idEnvio;
+  sesion.paso = 'enviando';
+  return armarEnvio(sesion, 'rechazo');
+}
+
+/**
+ * Una versión nueva de la encuesta se aplica solo en la pantalla de staff y antes de que la
+ * estilista toque algo: las preguntas no cambian bajo las manos de nadie.
+ */
+function puedeCambiarVersion(sesion) {
+  return sesion.paso === 'staff' && Object.keys(sesion.valores).length === 0;
+}
+
+// ── Envío al backend, reintento y cola ─────────────────────────────────────────────────────
+//
+// deps = { post(texto) → Promise<objeto JSON>, almacen (localStorage), secreto }.
+// `post` lanza si falla la red o la respuesta no es JSON.
+
+/**
+ * Qué hacer con la respuesta del POST:
+ *   ok        llegó (también si era un duplicado)
+ *   reintentar falla pasajera: red, lock ocupado, backend sin definición todavía
+ *   secreto   el backend respondió {ok:false} sin detalle: el secreto no coincide
+ *   descartar rechazo definitivo (formato, versión…): reintentarlo daría lo mismo; queda en _Log
+ */
+function clasificar(respuesta) {
+  if (!respuesta || typeof respuesta !== 'object') return 'reintentar';
+  if (respuesta.ok === true) return 'ok';
+  if (respuesta.reintentar || respuesta.error === 'sin_definicion') return 'reintentar';
+  if (!respuesta.error) return 'secreto';
+  return 'descartar';
+}
+
+function intentar(envio, deps) {
+  var cuerpo = { secreto: deps.secreto };
+  Object.keys(envio).forEach(function (k) { cuerpo[k] = envio[k]; });
+  return Promise.resolve()
+    .then(function () { return deps.post(JSON.stringify(cuerpo)); })
+    .then(clasificar, function () { return 'reintentar'; });
+}
+
+/**
+ * Manda un envío: si falla por algo pasajero, reintenta una vez; si vuelve a fallar, lo deja
+ * en la cola para la próxima carga. No es modo sin conexión: es no perder una respuesta
+ * cuando el internet pestañea. Devuelve 'ok', 'encolado', 'secreto' o 'descartado'.
+ */
+function mandarEnvio(envio, deps) {
+  return intentar(envio, deps)
+    .then(function (r) { return r === 'reintentar' ? intentar(envio, deps) : r; })
+    .then(function (r) {
+      if (r === 'ok') {
+        quitarDeCola(deps.almacen, envio.id_envio);
+        deps.almacen.removeItem(CLAVES.secretoRechazado);
+        return 'ok';
+      }
+      if (r === 'descartar') {
+        quitarDeCola(deps.almacen, envio.id_envio);
+        return 'descartado';
+      }
+      encolar(deps.almacen, envio);
+      if (r === 'secreto') {
+        deps.almacen.setItem(CLAVES.secretoRechazado, '1');
+        return 'secreto';
+      }
+      return 'encolado';
+    });
+}
+
+/**
+ * Reintenta lo que quedó en la cola, un intento por envío. Si el secreto es rechazado se
+ * detiene: los demás fallarían igual. Devuelve { enviados, pendientes }.
+ */
+function vaciarCola(deps) {
+  var pendientes = leerCola(deps.almacen);
+  var enviados = 0;
+  var i = 0;
+  function proximo() {
+    if (i >= pendientes.length) return Promise.resolve();
+    var envio = pendientes[i++];
+    return intentar(envio, deps).then(function (r) {
+      if (r === 'ok' || r === 'descartar') {
+        quitarDeCola(deps.almacen, envio.id_envio);
+        if (r === 'ok') {
+          enviados++;
+          deps.almacen.removeItem(CLAVES.secretoRechazado);
+        }
+      }
+      if (r === 'secreto') {
+        deps.almacen.setItem(CLAVES.secretoRechazado, '1');
+        return;
+      }
+      return proximo();
+    });
+  }
+  return proximo().then(function () {
+    return { enviados: enviados, pendientes: leerCola(deps.almacen).length };
+  });
+}
+
+function leerCola(almacen) {
+  try {
+    var cola = JSON.parse(almacen.getItem(CLAVES.cola) || '[]');
+    return Array.isArray(cola) ? cola : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function encolar(almacen, envio) {
+  var cola = leerCola(almacen).filter(function (e) { return e.id_envio !== envio.id_envio; });
+  cola.push(envio);
+  almacen.setItem(CLAVES.cola, JSON.stringify(cola));
+}
+
+function quitarDeCola(almacen, idEnvio) {
+  var cola = leerCola(almacen);
+  var resto = cola.filter(function (e) { return e.id_envio !== idEnvio; });
+  if (resto.length !== cola.length) almacen.setItem(CLAVES.cola, JSON.stringify(resto));
+}
+
+function secretoRechazado(almacen) {
+  return almacen.getItem(CLAVES.secretoRechazado) === '1';
+}

@@ -1,0 +1,213 @@
+/* Encuesta del tablet. Toques grandes, una columna, sin fuentes externas (carga aunque el
+   internet esté lento). Los colores van en variables para ajustarlos con la dueña. */
+
+:root {
+  --fondo: #faf7f4;
+  --superficie: #ffffff;
+  --texto: #2a2129;
+  --texto-suave: #6e6470;
+  --linea: #e4dcd8;
+  --marca: #3d2c3e;
+  --marca-suave: #efe7ee;
+  --estrella: #d4a03a;
+  --estrella-vacia: #d9d1cd;
+  --error: #a3322b;
+  --error-fondo: #fbeceb;
+  --radio: 14px;
+  --toque: 64px;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  color: var(--texto);
+  background: var(--fondo);
+  -webkit-text-size-adjust: 100%;
+}
+
+* { box-sizing: border-box; }
+
+html, body { margin: 0; min-height: 100%; }
+
+body {
+  /* Sin selección de texto ni menú de toque largo: el tablet no es un navegador. */
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior: none;
+}
+
+input, textarea { -webkit-user-select: text; user-select: text; }
+
+#app {
+  max-width: 920px;
+  margin: 0 auto;
+  padding: max(24px, env(safe-area-inset-top)) 32px max(32px, env(safe-area-inset-bottom));
+}
+
+.cargando { text-align: center; color: var(--texto-suave); font-size: 1.25rem; margin-top: 30vh; }
+
+/* ── Estructura ─────────────────────────────────────────────────────────── */
+
+.pantalla { display: flex; flex-direction: column; gap: 28px; min-height: calc(100vh - 64px); }
+
+.cabecera { display: flex; justify-content: space-between; align-items: baseline; }
+
+.marca {
+  margin: 0;
+  font-size: 0.95rem;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--marca);
+}
+
+.indicador { margin: 0; font-size: 1.05rem; color: var(--texto-suave); font-variant-numeric: tabular-nums; }
+
+.grupo { display: flex; flex-direction: column; gap: 28px; }
+
+.grupo-titulo {
+  margin: 8px 0 -8px;
+  font-size: 1rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--texto-suave);
+}
+
+.pregunta { display: flex; flex-direction: column; gap: 14px; }
+
+.enunciado { margin: 0; font-size: 1.6rem; line-height: 1.3; font-weight: 500; }
+
+.pie { margin: auto 0 0; text-align: center; font-size: 0.85rem; color: var(--texto-suave); }
+
+/* ── Controles ──────────────────────────────────────────────────────────── */
+
+button { font: inherit; color: inherit; cursor: pointer; touch-action: manipulation; }
+
+.estrellas { display: flex; gap: 10px; }
+
+.estrella {
+  width: 76px;
+  height: 76px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  font-size: 64px;
+  line-height: 1;
+  color: var(--estrella-vacia);
+  transition: color 80ms, transform 80ms;
+}
+
+.estrella.llena { color: var(--estrella); }
+.estrella:active { transform: scale(0.92); }
+
+.escala .numeros { display: grid; grid-template-columns: repeat(11, 1fr); gap: 6px; }
+
+.numero, .opcion {
+  min-height: var(--toque);
+  border: 2px solid var(--linea);
+  border-radius: var(--radio);
+  background: var(--superficie);
+  font-size: 1.4rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.numero.elegido, .opcion.elegida { border-color: var(--marca); background: var(--marca); color: #fff; }
+
+.extremos { display: flex; justify-content: space-between; color: var(--texto-suave); font-size: 1rem; }
+
+.opciones { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 12px; }
+
+.opcion { padding: 14px 16px; font-size: 1.3rem; }
+
+.campo {
+  width: 100%;
+  padding: 16px 18px;
+  border: 2px solid var(--linea);
+  border-radius: var(--radio);
+  background: var(--superficie);
+  font: inherit;
+  font-size: 1.3rem;
+  color: var(--texto);
+  resize: none;
+}
+
+.campo:focus { outline: none; border-color: var(--marca); }
+
+/* ── Botones de acción ──────────────────────────────────────────────────── */
+
+.acciones { display: flex; gap: 16px; margin-top: 12px; }
+.acciones-clienta { justify-content: space-between; }
+.acciones-staff { flex-direction: column; }
+
+.boton {
+  min-height: 72px;
+  padding: 0 40px;
+  border-radius: 999px;
+  font-size: 1.35rem;
+  font-weight: 600;
+  position: relative;
+}
+
+.boton-principal { border: 0; background: var(--marca); color: #fff; }
+.boton-secundario { border: 2px solid var(--linea); background: transparent; color: var(--texto); }
+.boton:disabled { opacity: 0.35; cursor: default; }
+.acciones-clienta .boton { min-width: 200px; }
+
+/* Spinner del botón «Enviar»: el texto queda, deshabilitado, con un círculo girando al lado. */
+.boton.girando { opacity: 0.85; padding-right: 72px; }
+.boton.girando::after {
+  content: "";
+  position: absolute;
+  right: 28px;
+  top: 50%;
+  width: 24px;
+  height: 24px;
+  margin-top: -12px;
+  border: 3px solid rgba(255, 255, 255, 0.4);
+  border-top-color: #fff;
+  border-radius: 50%;
+  animation: girar 0.8s linear infinite;
+}
+
+@keyframes girar { to { transform: rotate(360deg); } }
+
+/* ── Avisos y pantallas de mensaje ──────────────────────────────────────── */
+
+.aviso {
+  margin: 0;
+  padding: 14px 18px;
+  border-radius: var(--radio);
+  background: var(--marca-suave);
+  font-size: 1rem;
+}
+
+.aviso-error { background: var(--error-fondo); color: var(--error); }
+.aviso a { color: inherit; font-weight: 600; }
+
+.pantalla-gracias, .pantalla-mensaje { justify-content: center; align-items: center; text-align: center; }
+
+.gracias-titulo { margin: 0; font-size: 4rem; font-weight: 600; color: var(--marca); }
+.gracias-texto { margin: 0; font-size: 1.5rem; color: var(--texto-suave); }
+
+.mensaje-titulo { margin: 0; font-size: 1.8rem; font-weight: 600; }
+
+.pantalla-configuracion { gap: 14px; max-width: 640px; margin: 0 auto; }
+.etiqueta { margin-top: 12px; font-weight: 600; }
+
+.notificacion {
+  position: fixed;
+  left: 50%;
+  bottom: 40px;
+  transform: translateX(-50%);
+  padding: 16px 28px;
+  border-radius: 999px;
+  background: var(--texto);
+  color: #fff;
+  font-size: 1.15rem;
+}
+
+/* Tablet en vertical o teléfono: las estrellas y el 0 a 10 tienen que caber sin scroll lateral. */
+@media (max-width: 640px) {
+  #app { padding-left: 16px; padding-right: 16px; }
+  .enunciado { font-size: 1.35rem; }
+  .estrella { width: 56px; height: 56px; font-size: 48px; }
+  .escala .numeros { grid-template-columns: repeat(6, 1fr); }
+  .acciones-clienta .boton { min-width: 0; flex: 1; padding: 0 20px; }
+}

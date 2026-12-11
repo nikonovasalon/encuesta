@@ -1,0 +1,476 @@
+// Encuesta del tablet: dibuja las pantallas y conecta la lógica pura (logica.js) con el
+// navegador: fetch, localStorage, temporizadores y DOM. Las reglas viven en logica.js y se
+// prueban en Node; aquí queda solo lo que necesita un navegador.
+
+(function () {
+  'use strict';
+
+  var TIEMPO_ESPERA_RED_MS = 20000; // Apps Script puede tardar varios segundos en despertar
+  var REVISAR_VERSION_MS = 5 * 60 * 1000;
+  var DURACION_AVISO_MS = 2500;
+
+  var almacen = window.localStorage;
+  var raiz = document.getElementById('app');
+
+  var payload = null; // definición en uso
+  var pendiente = null; // versión nueva que espera volver a la pantalla de staff
+  var sesion = null;
+  var vista = 'cargando'; // cargando | configuracion | error | encuesta | gracias
+  var enviando = false;
+  var temporizadorInactividad = null;
+  var temporizadorGracias = null;
+  var vaciandoCola = false;
+
+  // ── Backend ─────────────────────────────────────────────────────────────────────────────
+
+  function urlBackend() {
+    return almacen.getItem(CLAVES.urlBackend) || window.URL_BACKEND_POR_DEFECTO || '';
+  }
+
+  function conTiempoLimite(url, opciones) {
+    var control = new AbortController();
+    var t = setTimeout(function () { control.abort(); }, TIEMPO_ESPERA_RED_MS);
+    opciones.signal = control.signal;
+    return fetch(url, opciones).then(function (r) {
+      clearTimeout(t);
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json(); // si Apps Script responde una página de error en HTML, esto lanza
+    }, function (err) {
+      clearTimeout(t);
+      throw err;
+    });
+  }
+
+  function pedirDefinicion() {
+    var url = urlBackend();
+    var separador = url.indexOf('?') === -1 ? '?' : '&';
+    return conTiempoLimite(url + separador + 'recurso=config', { cache: 'no-store' }).then(function (p) {
+      if (!p || !Array.isArray(p.preguntas) || !Array.isArray(p.grupos)) throw new Error('definición inválida');
+      almacen.setItem(CLAVES.payload, JSON.stringify(p));
+      return p;
+    });
+  }
+
+  /** POST como text/plain: con application/json el navegador haría un preflight que Apps Script no responde. */
+  function post(texto) {
+    return conTiempoLimite(urlBackend(), {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: texto,
+      cache: 'no-store',
+    });
+  }
+
+  function deps() {
+    return { post: post, almacen: almacen, secreto: almacen.getItem(CLAVES.secreto) || '' };
+  }
+
+  function nuevoId() {
+    if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
+    // Chrome del tablet tiene randomUUID; esto es solo por si se abre en un navegador viejo.
+    var b = crypto.getRandomValues(new Uint8Array(16));
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    var h = Array.prototype.map.call(b, function (x) { return (x + 256).toString(16).slice(1); }).join('');
+    return h.slice(0, 8) + '-' + h.slice(8, 12) + '-' + h.slice(12, 16) + '-' + h.slice(16, 20) + '-' + h.slice(20);
+  }
+
+  function vaciarColaEnSegundoPlano() {
+    if (vaciandoCola || !leerCola(almacen).length) return;
+    vaciandoCola = true;
+    vaciarCola(deps()).catch(function () {}).then(function () {
+      vaciandoCola = false;
+      if (vista === 'encuesta' && sesion && sesion.paso === 'staff') dibujar();
+    });
+  }
+
+  function mandarEnSegundoPlano(envio) {
+    if (!envio) return Promise.resolve();
+    return mandarEnvio(envio, deps()).catch(function () {
+      encolar(almacen, envio); // un error inesperado no debe perder el envío
+    });
+  }
+
+  // ── Ciclo de la encuesta ────────────────────────────────────────────────────────────────
+
+  function arrancar() {
+    atraparBotonAtras();
+    var params = new URLSearchParams(location.search);
+    if (params.has('configurar') || !almacen.getItem(CLAVES.secreto) || !urlBackend()) {
+      vista = 'configuracion';
+      return dibujar();
+    }
+    cargar();
+  }
+
+  function cargar() {
+    vista = 'cargando';
+    dibujar();
+    pedirDefinicion().catch(function () {
+      // Capa 3 de respaldo: la última definición que llegó a este tablet.
+      try { return JSON.parse(almacen.getItem(CLAVES.payload) || 'null'); } catch (e) { return null; }
+    }).then(function (p) {
+      if (!p) {
+        vista = 'error';
+        return dibujar();
+      }
+      payload = p;
+      nuevaSesion();
+      vaciarColaEnSegundoPlano();
+      setInterval(revisarVersion, REVISAR_VERSION_MS);
+    });
+  }
+
+  /** Vuelve a la pantalla de staff con todo en blanco. Aquí, y solo aquí, entra una versión nueva. */
+  function nuevaSesion() {
+    detenerInactividad();
+    clearTimeout(temporizadorGracias);
+    if (pendiente) {
+      payload = pendiente;
+      pendiente = null;
+    }
+    sesion = crearSesion(payload);
+    enviando = false;
+    vista = 'encuesta';
+    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+    dibujar();
+    revisarVersion();
+    vaciarColaEnSegundoPlano();
+  }
+
+  function revisarVersion() {
+    pedirDefinicion().then(function (p) {
+      if (p.version_encuesta === payload.version_encuesta) return;
+      if (vista === 'encuesta' && puedeCambiarVersion(sesion)) {
+        payload = p;
+        pendiente = null;
+        sesion = crearSesion(payload);
+        dibujar();
+      } else {
+        pendiente = p;
+      }
+    }).catch(function () { /* se sigue con la que hay */ });
+  }
+
+  function alEntregar() {
+    if (!entregar(sesion, nuevoId())) return;
+    iniciarInactividad();
+    dibujar();
+  }
+
+  function alRechazar() {
+    var envio = rechazar(sesion, nuevoId());
+    if (!envio) return;
+    mandarEnSegundoPlano(envio);
+    nuevaSesion();
+    avisar('Registrado. Gracias.');
+  }
+
+  function alEnviar(boton) {
+    if (enviando) return;
+    var envio = confirmarEnvio(sesion);
+    if (!envio) return;
+    enviando = true;
+    detenerInactividad();
+    boton.disabled = true;
+    boton.classList.add('girando');
+    boton.setAttribute('aria-busy', 'true');
+    // Pase lo que pase, la clienta ve las gracias: si no llegó, quedó en la cola.
+    mandarEnSegundoPlano(envio).then(mostrarGracias);
+  }
+
+  function mostrarGracias() {
+    vista = 'gracias';
+    dibujar();
+    var segundos = Number(payload.config && payload.config.duracion_pantalla_gracias_segundos) || 6;
+    temporizadorGracias = setTimeout(nuevaSesion, segundos * 1000);
+  }
+
+  // ── Inactividad ─────────────────────────────────────────────────────────────────────────
+
+  function segundosInactividad() {
+    return Number(payload.config && payload.config.timeout_inactividad_segundos) || 60;
+  }
+
+  function iniciarInactividad() {
+    detenerInactividad();
+    temporizadorInactividad = setTimeout(alVencerInactividad, segundosInactividad() * 1000);
+  }
+
+  function detenerInactividad() {
+    clearTimeout(temporizadorInactividad);
+    temporizadorInactividad = null;
+  }
+
+  function alVencerInactividad() {
+    if (vista !== 'encuesta' || !sesion || sesion.paso !== 'clienta') return;
+    // Lo que escribió la clienta se descarta; servicio y estilista sí viajan, para la tasa de respuesta.
+    mandarEnSegundoPlano(abandonar(sesion));
+    nuevaSesion();
+  }
+
+  ['pointerdown', 'keydown', 'input', 'scroll'].forEach(function (evento) {
+    document.addEventListener(evento, function () {
+      if (temporizadorInactividad) iniciarInactividad();
+    }, { passive: true, capture: true });
+  });
+
+  /** Atrás del navegador o del sistema: no vuelve a la pantalla de staff ni a la clienta anterior. */
+  function atraparBotonAtras() {
+    history.pushState({ trampa: true }, '', location.href);
+    window.addEventListener('popstate', function () {
+      history.pushState({ trampa: true }, '', location.href);
+    });
+  }
+
+  // ── Dibujo ──────────────────────────────────────────────────────────────────────────────
+
+  function el(etiqueta, atributos, hijos) {
+    var n = document.createElement(etiqueta);
+    Object.keys(atributos || {}).forEach(function (k) {
+      var v = atributos[k];
+      if (v === null || v === undefined || v === false) return;
+      if (k === 'clase') n.className = v;
+      else if (k === 'texto') n.textContent = v;
+      else if (k.slice(0, 2) === 'on') n.addEventListener(k.slice(2), v);
+      else n.setAttribute(k, v === true ? '' : v);
+    });
+    (hijos || []).forEach(function (h) {
+      if (h) n.appendChild(typeof h === 'string' ? document.createTextNode(h) : h);
+    });
+    return n;
+  }
+
+  function dibujar() {
+    var contenido;
+    if (vista === 'cargando') contenido = el('p', { clase: 'cargando', texto: 'Cargando…' });
+    else if (vista === 'configuracion') contenido = pantallaConfiguracion();
+    else if (vista === 'error') contenido = pantallaError();
+    else if (vista === 'gracias') contenido = pantallaGracias();
+    else contenido = sesion.paso === 'staff' ? pantallaStaff() : pantallaClienta();
+    // Se reemplaza todo el contenido: ningún campo de la clienta anterior sobrevive en el DOM.
+    raiz.replaceChildren(contenido);
+    raiz.scrollTop = 0;
+    window.scrollTo(0, 0);
+  }
+
+  /** Redibuja la pantalla actual sin perder el foco ni el scroll (al marcar una opción). */
+  function actualizar() {
+    var y = window.scrollY;
+    dibujar();
+    window.scrollTo(0, y);
+  }
+
+  function pantallaStaff() {
+    var avisos = [];
+    if (secretoRechazado(almacen)) {
+      avisos.push(el('div', { clase: 'aviso aviso-error', role: 'alert' }, [
+        'El servidor no acepta el secreto de este tablet. Las respuestas quedan guardadas aquí hasta corregirlo. ',
+        el('a', { href: '?configurar=1', texto: 'Configurar' }),
+      ]));
+    }
+    var nCola = leerCola(almacen).length;
+    if (nCola) {
+      avisos.push(el('div', { clase: 'aviso', texto: nCola === 1
+        ? '1 envío pendiente de mandar. Se reintenta solo.'
+        : nCola + ' envíos pendientes de mandar. Se reintentan solos.' }));
+    }
+
+    var listo = staffCompleto(sesion);
+    return el('section', { clase: 'pantalla pantalla-staff' }, [
+      el('header', { clase: 'cabecera' }, [el('p', { clase: 'marca', texto: 'Nikonova Salon' })]),
+    ].concat(avisos, gruposDe(sesion.pantallas.staff), [
+      el('div', { clase: 'acciones acciones-staff' }, [
+        el('button', { clase: 'boton boton-principal', type: 'button', disabled: !listo, onclick: alEntregar,
+          texto: 'Entregar a la clienta' }),
+        el('button', { clase: 'boton boton-secundario', type: 'button', disabled: !listo, onclick: alRechazar,
+          texto: 'No quiso responder' }),
+      ]),
+      el('p', { clase: 'pie', texto: 'Versión ' + payload.version_encuesta }),
+    ]));
+  }
+
+  function pantallaClienta() {
+    var ultima = esUltima(sesion);
+    var botonAvanzar = el('button', {
+      clase: 'boton boton-principal', type: 'button',
+      texto: ultima ? 'Enviar' : 'Siguiente',
+      onclick: function (ev) {
+        if (ultima) return alEnviar(ev.currentTarget);
+        siguiente(sesion);
+        dibujar();
+      },
+    });
+    var botonAtras = sesion.indice > 0 ? el('button', {
+      clase: 'boton boton-secundario', type: 'button', texto: 'Atrás',
+      onclick: function () { atras(sesion); dibujar(); },
+    }) : el('span');
+
+    return el('section', { clase: 'pantalla pantalla-clienta' }, [
+      el('header', { clase: 'cabecera' }, [
+        el('p', { clase: 'marca', texto: 'Nikonova Salon' }),
+        el('p', { clase: 'indicador', texto: indicador(sesion) }),
+      ]),
+    ].concat(gruposDe(pantallaActual(sesion)), [
+      el('div', { clase: 'acciones acciones-clienta' }, [botonAtras, botonAvanzar]),
+    ]));
+  }
+
+  function gruposDe(pantalla) {
+    return pantalla.grupos.map(function (g) {
+      return el('div', { clase: 'grupo' }, [
+        g.mostrarTitulo ? el('h2', { clase: 'grupo-titulo', texto: g.etiqueta }) : null,
+      ].concat(g.preguntas.map(preguntaDe)));
+    });
+  }
+
+  function preguntaDe(q) {
+    var idEnunciado = 'enunciado-' + q.id;
+    var control;
+    if (q.tipo === 'estrellas_5') control = controlEstrellas(q, idEnunciado);
+    else if (q.tipo === 'escala_0_10') control = controlEscala(q, idEnunciado);
+    else if (q.tipo === 'opcion_unica') control = controlOpciones(q, idEnunciado);
+    else control = controlTexto(q, idEnunciado);
+    return el('div', { clase: 'pregunta pregunta-' + q.tipo }, [
+      el('p', { clase: 'enunciado', id: idEnunciado, texto: q.texto }),
+      control,
+    ]);
+  }
+
+  function elegir(q, valor) {
+    responder(sesion, q.id, valor);
+    actualizar();
+  }
+
+  function controlEstrellas(q, idEnunciado) {
+    var actual = sesion.valores[q.id] || 0;
+    var botones = [];
+    for (var i = 1; i <= 5; i++) {
+      (function (n) {
+        botones.push(el('button', {
+          clase: 'estrella' + (n <= actual ? ' llena' : ''), type: 'button', role: 'radio',
+          'aria-checked': n === actual ? 'true' : 'false', 'aria-label': n + (n === 1 ? ' estrella' : ' estrellas'),
+          onclick: function () { elegir(q, n); },
+        }, [el('span', { 'aria-hidden': 'true', texto: '★' })]));
+      })(i);
+    }
+    return el('div', { clase: 'estrellas', role: 'radiogroup', 'aria-labelledby': idEnunciado }, botones);
+  }
+
+  function controlEscala(q, idEnunciado) {
+    var actual = sesion.valores[q.id];
+    var botones = [];
+    for (var i = 0; i <= 10; i++) {
+      (function (n) {
+        botones.push(el('button', {
+          clase: 'numero' + (n === actual ? ' elegido' : ''), type: 'button', role: 'radio',
+          'aria-checked': n === actual ? 'true' : 'false', texto: String(n),
+          onclick: function () { elegir(q, n); },
+        }));
+      })(i);
+    }
+    var cfg = q.config || {};
+    return el('div', { clase: 'escala' }, [
+      el('div', { clase: 'numeros', role: 'radiogroup', 'aria-labelledby': idEnunciado }, botones),
+      el('div', { clase: 'extremos', 'aria-hidden': 'true' }, [
+        el('span', { texto: cfg.etiqueta_min || '' }),
+        el('span', { texto: cfg.etiqueta_max || '' }),
+      ]),
+    ]);
+  }
+
+  function controlOpciones(q, idEnunciado) {
+    var actual = sesion.valores[q.id];
+    return el('div', { clase: 'opciones', role: 'radiogroup', 'aria-labelledby': idEnunciado },
+      (q.opciones || []).map(function (o) {
+        return el('button', {
+          clase: 'opcion' + (o.id === actual ? ' elegida' : ''), type: 'button', role: 'radio',
+          'aria-checked': o.id === actual ? 'true' : 'false', texto: o.etiqueta,
+          onclick: function () { elegir(q, o.id); },
+        });
+      }));
+  }
+
+  function controlTexto(q, idEnunciado) {
+    var largo = q.tipo === 'texto_largo';
+    // Sin <form>, sin name y con autocomplete="off": Chrome no debe ofrecer lo que escribió la clienta anterior.
+    var campo = el(largo ? 'textarea' : 'input', {
+      clase: 'campo', 'aria-labelledby': idEnunciado,
+      maxlength: String(maxLargo(q, payload.config)),
+      autocomplete: 'off', autocorrect: largo ? null : 'off', spellcheck: largo ? 'true' : 'false',
+      autocapitalize: largo ? 'sentences' : 'words',
+      rows: largo ? '3' : null, type: largo ? null : 'text',
+      enterkeyhint: 'done',
+    });
+    campo.value = sesion.valores[q.id] || '';
+    campo.addEventListener('input', function () { responder(sesion, q.id, campo.value); });
+    if (!largo) {
+      campo.addEventListener('keydown', function (ev) { if (ev.key === 'Enter') campo.blur(); });
+    }
+    return campo;
+  }
+
+  function pantallaGracias() {
+    return el('section', { clase: 'pantalla pantalla-gracias', onclick: nuevaSesion }, [
+      el('p', { clase: 'gracias-titulo', texto: '¡Gracias!' }),
+      el('p', { clase: 'gracias-texto', texto: 'Tu opinión nos ayuda a mejorar.' }),
+    ]);
+  }
+
+  function pantallaError() {
+    return el('section', { clase: 'pantalla pantalla-mensaje' }, [
+      el('p', { clase: 'mensaje-titulo', texto: 'No se pudo cargar la encuesta' }),
+      el('p', { texto: 'Revisa que el tablet tenga internet y vuelve a intentarlo.' }),
+      el('button', { clase: 'boton boton-principal', type: 'button', texto: 'Reintentar', onclick: cargar }),
+      el('p', { clase: 'pie' }, [el('a', { href: '?configurar=1', texto: 'Configurar este tablet' })]),
+    ]);
+  }
+
+  function pantallaConfiguracion() {
+    var secreto = el('input', { clase: 'campo', id: 'cfg-secreto', type: 'text', autocomplete: 'off',
+      autocapitalize: 'off', autocorrect: 'off', spellcheck: 'false' });
+    secreto.value = almacen.getItem(CLAVES.secreto) || '';
+    var url = el('input', { clase: 'campo', id: 'cfg-url', type: 'url', autocomplete: 'off',
+      autocapitalize: 'off', spellcheck: 'false', placeholder: 'https://script.google.com/macros/s/…/exec' });
+    url.value = urlBackend();
+    var error = el('p', { clase: 'aviso aviso-error', role: 'alert', hidden: true });
+
+    function guardar() {
+      var s = secreto.value.trim();
+      var u = url.value.trim();
+      if (!s || !/^https?:\/\//.test(u)) {
+        error.textContent = !s ? 'Falta el secreto.' : 'La dirección tiene que empezar con https://';
+        error.hidden = false;
+        return;
+      }
+      almacen.setItem(CLAVES.secreto, s);
+      // Solo se guarda la dirección si es distinta de la publicada en config.js: así, si el
+      // proyecto se vuelve a publicar con otra URL, basta actualizar config.js.
+      if (u === window.URL_BACKEND_POR_DEFECTO) almacen.removeItem(CLAVES.urlBackend);
+      else almacen.setItem(CLAVES.urlBackend, u);
+      almacen.removeItem(CLAVES.secretoRechazado); // se sabrá en el próximo envío
+      location.replace(location.pathname);
+    }
+
+    return el('section', { clase: 'pantalla pantalla-configuracion' }, [
+      el('h1', { clase: 'mensaje-titulo', texto: 'Configurar este tablet' }),
+      el('p', { texto: 'El secreto de captura está en la hoja Config del spreadsheet (clave secreto_captura). Se ingresa una sola vez.' }),
+      el('label', { for: 'cfg-secreto', clase: 'etiqueta', texto: 'Secreto de captura' }),
+      secreto,
+      el('label', { for: 'cfg-url', clase: 'etiqueta', texto: 'Dirección del backend (/exec)' }),
+      url,
+      error,
+      el('div', { clase: 'acciones' }, [
+        el('button', { clase: 'boton boton-principal', type: 'button', texto: 'Guardar', onclick: guardar }),
+      ]),
+    ]);
+  }
+
+  function avisar(texto) {
+    var t = el('div', { clase: 'notificacion', role: 'status', texto: texto });
+    document.body.appendChild(t);
+    setTimeout(function () { t.remove(); }, DURACION_AVISO_MS);
+  }
+
+  arrancar();
+})();
