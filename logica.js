@@ -34,8 +34,10 @@ function armarPantallas(payload) {
     var preguntas = porGrupo[g.id] || [];
     if (!preguntas.length) return;
     var p = porNumero[g.pantalla] = porNumero[g.pantalla] || { numero: g.pantalla, grupos: [] };
-    // El título sobra con una sola pregunta: repetiría el enunciado.
-    p.grupos.push({ id: g.id, etiqueta: g.etiqueta, mostrarTitulo: preguntas.length >= 2, preguntas: preguntas });
+    // El título va solo en la pantalla de staff y con dos o más preguntas: con una repetiría el
+    // enunciado, y en las pantallas de la clienta ocupa espacio sin ayudar (se quitó «Cierre»).
+    var mostrarTitulo = g.pantalla === 0 && preguntas.length >= 2;
+    p.grupos.push({ id: g.id, etiqueta: g.etiqueta, mostrarTitulo: mostrarTitulo, preguntas: preguntas });
   });
 
   var numeros = Object.keys(porNumero).map(Number).sort(function (a, b) { return a - b; });
