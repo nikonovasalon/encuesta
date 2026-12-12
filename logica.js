@@ -63,8 +63,8 @@ function maxLargo(pregunta, config) {
 
 // ── Sesión: una encuesta en curso en el tablet ─────────────────────────────────────────────
 //
-// paso: 'staff' → 'clienta' → 'enviando'. Una sesión nueva por cada clienta: nada de la
-// anterior sobrevive (privacidad en el dispositivo).
+// paso: 'staff' → 'ventas' → 'clienta' → 'enviando'. Una sesión nueva por cada clienta: nada
+// de la anterior sobrevive (privacidad en el dispositivo).
 
 function crearSesion(payload) {
   var pantallas = armarPantallas(payload);
@@ -78,6 +78,10 @@ function crearSesion(payload) {
     paso: 'staff',
     indice: 0, // pantalla de la clienta en curso
     valores: {},
+    // Pantalla de ventas: null = sin responder, true = Sí, false = No. `marcados` es un conjunto
+    // de claves 'tipo|categoria|item'.
+    ventas: { upsale: null, pedida: null },
+    marcados: {},
     id_envio: null,
   };
 }
@@ -95,9 +99,97 @@ function staffCompleto(sesion) {
   });
 }
 
-/** «Entregar a la clienta». El id_envio se fija al salir de la pantalla de staff. */
+/** «Siguiente» en la pantalla de staff: pasa a la pantalla de ventas. */
+function irAVentas(sesion) {
+  if (sesion.paso !== 'staff' || !staffCompleto(sesion)) return false;
+  sesion.paso = 'ventas';
+  return true;
+}
+
+/** «Atrás» en la pantalla de ventas. La clienta todavía no tiene el tablet: no se pierde nada. */
+function volverAStaff(sesion) {
+  if (sesion.paso !== 'ventas') return false;
+  sesion.paso = 'staff';
+  return true;
+}
+
+// ── Pantalla de ventas (E6b, ADR 0006) ─────────────────────────────────────────────────────
+//
+// La completa la estilista: si hubo upsale y si la clienta compró productos, y qué ítems. Los
+// ítems vienen del payload (`ventas.servicios` y `ventas.productos`, solo activos). El tablet no
+// manda el Sí/No: «No» es no mandar ítems de ese tipo.
+
+var TIPOS_VENTA = ['upsale', 'pedida'];
+
+/** Ítems de cada grilla: upsale = servicios y después productos; venta pedida = productos. */
+function itemsVentas(sesion) {
+  var v = sesion.payload.ventas || {};
+  function de(lista, categoria) {
+    return (lista || []).map(function (x) { return { categoria: categoria, id: x.id, etiqueta: x.etiqueta }; });
+  }
+  return {
+    upsale: de(v.servicios, 'servicio').concat(de(v.productos, 'producto')),
+    pedida: de(v.productos, 'producto'),
+  };
+}
+
+/** Tipos que se preguntan: un tipo sin ítems en el catálogo no tiene nada que marcar. */
+function tiposVentaVisibles(sesion) {
+  var items = itemsVentas(sesion);
+  return TIPOS_VENTA.filter(function (t) { return items[t].length > 0; });
+}
+
+function claveVenta(tipo, categoria, item) {
+  return tipo + '|' + categoria + '|' + item;
+}
+
+/** Sí o No. Pasar a No borra lo marcado de ese tipo. */
+function marcarHubo(sesion, tipo, hubo) {
+  if (TIPOS_VENTA.indexOf(tipo) === -1) return;
+  sesion.ventas[tipo] = !!hubo;
+  if (!hubo) {
+    Object.keys(sesion.marcados).forEach(function (k) { if (k.indexOf(tipo + '|') === 0) delete sesion.marcados[k]; });
+  }
+}
+
+/** Marca o desmarca un ítem. Solo con Sí y solo un ítem de la grilla de ese tipo. */
+function alternarItem(sesion, tipo, categoria, item) {
+  if (sesion.ventas[tipo] !== true) return false;
+  var existe = (itemsVentas(sesion)[tipo] || []).some(function (x) { return x.categoria === categoria && x.id === item; });
+  if (!existe) return false;
+  var k = claveVenta(tipo, categoria, item);
+  if (sesion.marcados[k]) delete sesion.marcados[k];
+  else sesion.marcados[k] = true;
+  return true;
+}
+
+function itemMarcado(sesion, tipo, categoria, item) {
+  return !!sesion.marcados[claveVenta(tipo, categoria, item)];
+}
+
+/** Cada tipo que se pregunta tiene Sí o No, y con Sí, al menos un ítem marcado. */
+function ventasCompletas(sesion) {
+  return tiposVentaVisibles(sesion).every(function (t) {
+    if (sesion.ventas[t] === null) return false;
+    return sesion.ventas[t] === false || ventasDe(sesion).some(function (v) { return v.tipo === t; });
+  });
+}
+
+/** Lo marcado, en el orden de las grillas: upsale primero. */
+function ventasDe(sesion) {
+  var items = itemsVentas(sesion);
+  var salida = [];
+  TIPOS_VENTA.forEach(function (t) {
+    items[t].forEach(function (x) {
+      if (itemMarcado(sesion, t, x.categoria, x.id)) salida.push({ tipo: t, categoria: x.categoria, item: x.id });
+    });
+  });
+  return salida;
+}
+
+/** «Entregar a la clienta», en la pantalla de ventas. El id_envio se fija aquí. */
 function entregar(sesion, idEnvio) {
-  if (sesion.paso !== 'staff' || !staffCompleto(sesion) || !sesion.pantallas.clienta.length) return false;
+  if (sesion.paso !== 'ventas' || !staffCompleto(sesion) || !ventasCompletas(sesion) || !sesion.pantallas.clienta.length) return false;
   sesion.id_envio = idEnvio;
   sesion.paso = 'clienta';
   sesion.indice = 0;
@@ -148,7 +240,7 @@ function respuestasDe(sesion, ids) {
 /**
  * Cuerpo del POST, sin el secreto: el secreto se agrega al mandar (mandarEnvio), así lo que
  * queda en la cola sirve aunque después se cambie el secreto con ?configurar=1.
- * En un abandono o un rechazo viajan solo las preguntas de staff.
+ * En un abandono o un rechazo viajan solo las preguntas de staff. Las ventas viajan siempre.
  */
 function armarEnvio(sesion, estado) {
   var ids = idsDePantalla(sesion.pantallas.staff);
@@ -159,6 +251,7 @@ function armarEnvio(sesion, estado) {
     origen: 'tablet',
     estado: estado,
     respuestas: respuestasDe(sesion, ids),
+    ventas: ventasDe(sesion),
   };
 }
 
@@ -179,9 +272,9 @@ function abandonar(sesion) {
   return armarEnvio(sesion, 'abandonado');
 }
 
-/** «No quiso responder». También sale de la pantalla de staff, así que fija su id_envio. */
+/** «No quiso responder», en la pantalla de ventas. También fija su id_envio. */
 function rechazar(sesion, idEnvio) {
-  if (sesion.paso !== 'staff' || !staffCompleto(sesion)) return null;
+  if (sesion.paso !== 'ventas' || !staffCompleto(sesion) || !ventasCompletas(sesion)) return null;
   sesion.id_envio = idEnvio;
   sesion.paso = 'enviando';
   return armarEnvio(sesion, 'rechazo');

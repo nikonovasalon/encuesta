@@ -130,6 +130,38 @@ button { font: inherit; color: inherit; cursor: pointer; touch-action: manipulat
 
 .campo:focus { outline: none; border-color: var(--marca); }
 
+/* ── Pantalla de ventas (E6b) ───────────────────────────────────────────── */
+/* Grilla de 5 columnas y botones más bajos que las opciones de staff: unos 25 ítems tienen que
+   caber sin scroll con el tablet en horizontal. */
+
+.pantalla-ventas { gap: 16px; }
+
+.bloque-venta { display: flex; flex-direction: column; gap: 10px; }
+
+.venta-cabeza { display: flex; justify-content: space-between; align-items: center; gap: 20px; }
+
+.venta-ayuda { margin: 4px 0 0; font-size: 1rem; color: var(--texto-suave); }
+
+.si-no { display: grid; grid-template-columns: repeat(2, 130px); gap: 12px; flex: none; }
+
+.items-venta { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
+
+.items-subtitulo {
+  grid-column: 1 / -1;
+  margin: 2px 0 -2px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--texto-suave);
+}
+
+.item-venta { min-height: 50px; padding: 6px 10px; font-size: 1.1rem; line-height: 1.2; }
+
+.acciones-ventas { align-items: center; }
+.acciones-ventas .separador { flex: 1; }
+.acciones-ventas .boton { padding: 0 28px; }
+
 /* ── Botones de acción ──────────────────────────────────────────────────── */
 
 .acciones { display: flex; gap: 16px; margin-top: 12px; }
@@ -210,4 +242,10 @@ button { font: inherit; color: inherit; cursor: pointer; touch-action: manipulat
   .estrella { width: 56px; height: 56px; font-size: 48px; }
   .escala .numeros { grid-template-columns: repeat(6, 1fr); }
   .acciones-clienta .boton { min-width: 0; flex: 1; padding: 0 20px; }
+  .items-venta { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .venta-cabeza { flex-direction: column; align-items: stretch; }
+  .si-no { grid-template-columns: 1fr 1fr; }
+  .acciones-ventas { flex-wrap: wrap; }
+  .acciones-ventas .boton { flex: 1; padding: 0 16px; }
+  .acciones-ventas .separador { display: none; }
 }

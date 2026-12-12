@@ -152,6 +152,11 @@
     }).catch(function () { /* se sigue con la que hay */ });
   }
 
+  function alSiguienteStaff() {
+    if (!irAVentas(sesion)) return;
+    dibujar();
+  }
+
   function alEntregar() {
     if (!entregar(sesion, nuevoId())) return;
     iniciarInactividad();
@@ -247,7 +252,9 @@
     else if (vista === 'configuracion') contenido = pantallaConfiguracion();
     else if (vista === 'error') contenido = pantallaError();
     else if (vista === 'gracias') contenido = pantallaGracias();
-    else contenido = sesion.paso === 'staff' ? pantallaStaff() : pantallaClienta();
+    else if (sesion.paso === 'staff') contenido = pantallaStaff();
+    else if (sesion.paso === 'ventas') contenido = pantallaVentas();
+    else contenido = pantallaClienta();
     // Se reemplaza todo el contenido: ningún campo de la clienta anterior sobrevive en el DOM.
     raiz.replaceChildren(contenido);
     raiz.scrollTop = 0;
@@ -281,13 +288,83 @@
       el('header', { clase: 'cabecera' }, [el('p', { clase: 'marca', texto: 'Nikonova Salon' })]),
     ].concat(avisos, gruposDe(sesion.pantallas.staff), [
       el('div', { clase: 'acciones acciones-staff' }, [
-        el('button', { clase: 'boton boton-principal', type: 'button', disabled: !listo, onclick: alEntregar,
-          texto: 'Entregar a la clienta' }),
-        el('button', { clase: 'boton boton-secundario', type: 'button', disabled: !listo, onclick: alRechazar,
-          texto: 'No quiso responder' }),
+        el('button', { clase: 'boton boton-principal', type: 'button', disabled: !listo, onclick: alSiguienteStaff,
+          texto: 'Siguiente' }),
       ]),
       el('p', { clase: 'pie', texto: 'Versión ' + payload.version_encuesta }),
     ]));
+  }
+
+  // Pantalla de ventas (E6b): la completa la estilista antes de entregar el tablet.
+  var TEXTOS_VENTA = {
+    upsale: { pregunta: '¿Hubo upsale?', ayuda: 'Lo que ofreciste y la clienta agregó' },
+    pedida: { pregunta: '¿La clienta compró productos?', ayuda: 'Productos que pidió por su cuenta' },
+  };
+
+  function pantallaVentas() {
+    var listo = ventasCompletas(sesion);
+    var items = itemsVentas(sesion);
+    var bloques = tiposVentaVisibles(sesion).map(function (tipo) { return bloqueVenta(tipo, items[tipo]); });
+    if (!bloques.length) bloques = [el('p', { clase: 'aviso', texto: 'No hay servicios ni productos cargados para registrar ventas.' })];
+    return el('section', { clase: 'pantalla pantalla-ventas' }, [
+      el('header', { clase: 'cabecera' }, [
+        el('p', { clase: 'marca', texto: 'Nikonova Salon' }),
+        el('p', { clase: 'indicador', texto: 'Ventas' }),
+      ]),
+    ].concat(bloques, [
+      el('div', { clase: 'acciones acciones-ventas' }, [
+        el('button', { clase: 'boton boton-secundario', type: 'button', texto: 'Atrás',
+          onclick: function () { volverAStaff(sesion); dibujar(); } }),
+        el('span', { clase: 'separador' }),
+        el('button', { clase: 'boton boton-secundario', type: 'button', disabled: !listo, onclick: alRechazar,
+          texto: 'No quiso responder' }),
+        el('button', { clase: 'boton boton-principal', type: 'button', disabled: !listo, onclick: alEntregar,
+          texto: 'Entregar a la clienta' }),
+      ]),
+    ]));
+  }
+
+  function bloqueVenta(tipo, lista) {
+    var idEnunciado = 'venta-' + tipo;
+    var hubo = sesion.ventas[tipo];
+    function siNo(valor, texto) {
+      return el('button', {
+        clase: 'opcion opcion-si-no' + (hubo === valor ? ' elegida' : ''), type: 'button', role: 'radio',
+        'aria-checked': hubo === valor ? 'true' : 'false', texto: texto,
+        onclick: function () { marcarHubo(sesion, tipo, valor); actualizar(); },
+      });
+    }
+    var hijos = [
+      el('div', { clase: 'venta-cabeza' }, [
+        el('div', {}, [
+          el('p', { clase: 'enunciado', id: idEnunciado, texto: TEXTOS_VENTA[tipo].pregunta }),
+          el('p', { clase: 'venta-ayuda', texto: TEXTOS_VENTA[tipo].ayuda }),
+        ]),
+        el('div', { clase: 'si-no', role: 'radiogroup', 'aria-labelledby': idEnunciado }, [siNo(true, 'Sí'), siNo(false, 'No')]),
+      ]),
+    ];
+    if (hubo === true) {
+      var grilla = [];
+      var categoriaAnterior = null;
+      var hayDosCategorias = lista.some(function (x) { return x.categoria !== lista[0].categoria; });
+      lista.forEach(function (x) {
+        if (hayDosCategorias && x.categoria !== categoriaAnterior) {
+          grilla.push(el('p', { clase: 'items-subtitulo', texto: x.categoria === 'servicio' ? 'Servicios' : 'Productos' }));
+          categoriaAnterior = x.categoria;
+        }
+        var marcado = itemMarcado(sesion, tipo, x.categoria, x.id);
+        grilla.push(el('button', {
+          clase: 'opcion item-venta' + (marcado ? ' elegida' : ''), type: 'button',
+          'aria-pressed': marcado ? 'true' : 'false', texto: x.etiqueta,
+          onclick: function () { alternarItem(sesion, tipo, x.categoria, x.id); actualizar(); },
+        }));
+      });
+      hijos.push(el('div', { clase: 'items-venta', role: 'group', 'aria-labelledby': idEnunciado }, grilla));
+      if (!ventasDe(sesion).some(function (v) { return v.tipo === tipo; })) {
+        hijos.push(el('p', { clase: 'venta-ayuda', texto: 'Marca al menos uno.' }));
+      }
+    }
+    return el('div', { clase: 'bloque-venta' }, hijos);
   }
 
   function pantallaClienta() {
