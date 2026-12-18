@@ -12,6 +12,13 @@
   var almacen = window.localStorage;
   var raiz = document.getElementById('app');
 
+  // Código con que se cargó esta página: lo pone scripts/sellar-encuesta.js al publicar.
+  // En npm run dev no hay sello y la página nunca se recarga sola.
+  var CODIGO_PROPIO = (function () {
+    var m = document.querySelector('meta[name="version-codigo"]');
+    return m ? m.getAttribute('content') || '' : '';
+  })();
+
   var payload = null; // definición en uso
   var pendiente = null; // versión nueva que espera volver a la pantalla de staff
   var sesion = null;
@@ -139,6 +146,7 @@
   }
 
   function revisarVersion() {
+    revisarCodigo();
     pedirDefinicion().then(function (p) {
       if (p.version_encuesta === payload.version_encuesta) return;
       if (vista === 'encuesta' && puedeCambiarVersion(sesion)) {
@@ -150,6 +158,29 @@
         pendiente = p;
       }
     }).catch(function () { /* se sigue con la que hay */ });
+  }
+
+  /**
+   * Si hay código nuevo publicado, recarga la página para tomarlo (la definición nueva no lo
+   * necesita: entra sola). Solo en la pantalla de staff sin tocar y sin un envío en curso; la cola
+   * vive en localStorage, así que sobrevive a la recarga. La URL nueva lleva ?v= para que el
+   * navegador no reuse la página vieja de su caché.
+   */
+  function revisarCodigo() {
+    if (!CODIGO_PROPIO) return;
+    conTiempoLimite('version.json', { cache: 'no-store' }).then(function (j) {
+      if (vista !== 'encuesta' || enviando || vaciandoCola) return;
+      var decision = debeRecargarCodigo({
+        propia: CODIGO_PROPIO,
+        publicada: j && j.codigo,
+        ultimaRecarga: Number(almacen.getItem(CLAVES.ultimaRecarga)) || null,
+        ahora: Date.now(),
+        sesion: sesion,
+      });
+      if (!decision) return;
+      almacen.setItem(CLAVES.ultimaRecarga, String(Date.now()));
+      location.replace(location.pathname + '?v=' + encodeURIComponent(j.codigo));
+    }).catch(function () { /* sin red o sin version.json: se sigue con el código que hay */ });
   }
 
   function alSiguienteStaff() {
@@ -291,7 +322,8 @@
         el('button', { clase: 'boton boton-principal', type: 'button', disabled: !listo, onclick: alSiguienteStaff,
           texto: 'Siguiente' }),
       ]),
-      el('p', { clase: 'pie', texto: 'Versión ' + payload.version_encuesta }),
+      el('p', { clase: 'pie', texto: 'Versión ' + payload.version_encuesta
+        + (CODIGO_PROPIO ? ' · código ' + CODIGO_PROPIO.slice(0, 6) : '') }),
     ]));
   }
 

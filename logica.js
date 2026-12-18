@@ -11,6 +11,7 @@ var CLAVES = {
   payload: 'encuesta.payload', // copia local de la última definición (capa 3 de respaldo)
   cola: 'encuesta.cola',
   secretoRechazado: 'encuesta.secreto_rechazado',
+  ultimaRecarga: 'encuesta.ultima_recarga', // cuándo se recargó la página por código nuevo (ms)
 };
 
 var LARGO_TEXTO_POR_DEFECTO = 500; // el mismo valor por defecto de max_largo_texto en el backend
@@ -286,6 +287,26 @@ function rechazar(sesion, idEnvio) {
  */
 function puedeCambiarVersion(sesion) {
   return sesion.paso === 'staff' && Object.keys(sesion.valores).length === 0;
+}
+
+// Lo que GitHub Pages deja en caché del navegador (max-age=600): antes de eso, recargar de nuevo
+// puede traer otra vez la página vieja.
+var ESPERA_ENTRE_RECARGAS_MS = 10 * 60 * 1000;
+
+/**
+ * Si el tablet debe recargar la página para tomar código nuevo de la encuesta (no la definición:
+ * esa entra sola, ver puedeCambiarVersion).
+ *
+ * `propia` es el código con que se cargó esta página (el sello de index.html) y `publicada` el que
+ * dice version.json ahora. Sin sello (npm run dev) nunca recarga. Solo en la pantalla de staff sin
+ * tocar, y no antes de ESPERA_ENTRE_RECARGAS_MS desde la última recarga (`ultimaRecarga`, en ms),
+ * para no recargar en bucle si GitHub Pages todavía entrega la página vieja.
+ */
+function debeRecargarCodigo(o) {
+  if (!o.propia || !o.publicada || o.propia === o.publicada) return false;
+  if (!puedeCambiarVersion(o.sesion)) return false;
+  if (o.ultimaRecarga && o.ahora - o.ultimaRecarga < ESPERA_ENTRE_RECARGAS_MS) return false;
+  return true;
 }
 
 // ── Envío al backend, reintento y cola ─────────────────────────────────────────────────────
