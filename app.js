@@ -284,7 +284,7 @@
     else if (vista === 'error') contenido = pantallaError();
     else if (vista === 'gracias') contenido = pantallaGracias();
     else if (sesion.paso === 'staff') contenido = pantallaStaff();
-    else if (sesion.paso === 'ventas') contenido = pantallaVentas();
+    else if (sesion.paso === 'ventas') contenido = sesion.filtro ? pantallaFiltro() : pantallaVentas();
     else contenido = pantallaClienta();
     // Se reemplaza todo el contenido: ningún campo de la clienta anterior sobrevive en el DOM.
     raiz.replaceChildren(contenido);
@@ -376,27 +376,106 @@
       ]),
     ];
     if (hubo === true) {
-      var grilla = [];
-      var categoriaAnterior = null;
-      var hayDosCategorias = lista.some(function (x) { return x.categoria !== lista[0].categoria; });
-      lista.forEach(function (x) {
-        if (hayDosCategorias && x.categoria !== categoriaAnterior) {
-          grilla.push(el('p', { clase: 'items-subtitulo', texto: x.categoria === 'servicio' ? 'Servicios' : 'Productos' }));
-          categoriaAnterior = x.categoria;
-        }
-        var marcado = itemMarcado(sesion, tipo, x.categoria, x.id);
-        grilla.push(el('button', {
-          clase: 'opcion item-venta' + (marcado ? ' elegida' : ''), type: 'button',
-          'aria-pressed': marcado ? 'true' : 'false', texto: x.etiqueta,
-          onclick: function () { alternarItem(sesion, tipo, x.categoria, x.id); actualizar(); },
-        }));
-      });
-      hijos.push(el('div', { clase: 'items-venta', role: 'group', 'aria-labelledby': idEnunciado }, grilla));
+      var servicios = lista.filter(function (x) { return x.categoria === 'servicio'; });
+      if (servicios.length) {
+        hijos.push(el('div', { clase: 'items-venta', role: 'group', 'aria-labelledby': idEnunciado }, servicios.map(function (x) {
+          var marcado = itemMarcado(sesion, tipo, x.categoria, x.id);
+          return el('button', {
+            clase: 'opcion item-venta' + (marcado ? ' elegida' : ''), type: 'button',
+            'aria-pressed': marcado ? 'true' : 'false', texto: x.etiqueta,
+            onclick: function () { alternarItem(sesion, tipo, x.categoria, x.id); actualizar(); },
+          });
+        })));
+      }
+      if (lista.length > servicios.length) {
+        hijos.push(el('div', { clase: 'elegidos' }, productosElegidos(sesion, tipo).map(function (x) {
+          return botonElegido(tipo, x, actualizar);
+        }).concat([
+          el('button', { clase: 'boton-agregar', type: 'button', texto: 'Agregar productos',
+            onclick: function () { abrirFiltro(sesion, tipo); dibujar(); } }),
+        ])));
+      }
       if (!ventasDe(sesion).some(function (v) { return v.tipo === tipo; })) {
         hijos.push(el('p', { clase: 'venta-ayuda', texto: 'Marca al menos uno.' }));
       }
     }
     return el('div', { clase: 'bloque-venta' }, hijos);
+  }
+
+  /** Un producto elegido: se quita con un toque. */
+  function botonElegido(venta, x, despues) {
+    return el('button', { clase: 'elegido', type: 'button', texto: x.etiqueta + ' ✕', 'aria-label': 'Quitar ' + x.etiqueta,
+      onclick: function () { alternarItem(sesion, venta, 'producto', x.id); despues(); } });
+  }
+
+  /**
+   * Filtro de productos, a pantalla completa. El buscador se dibuja una sola vez y lo demás se
+   * redibuja en `refrescar`: así escribir no pierde el foco, el cursor ni el teclado.
+   */
+  function pantallaFiltro() {
+    var venta = sesion.filtro.venta;
+    var elegidos = el('div', { clase: 'elegidos filtro-elegidos' });
+    var resultados = el('div', { clase: 'filtro-resultados' });
+    var buscador = el('input', {
+      clase: 'campo', type: 'text', placeholder: 'Buscar producto…', 'aria-label': 'Buscar producto',
+      autocomplete: 'off', autocorrect: 'off', autocapitalize: 'off', spellcheck: 'false', enterkeyhint: 'search',
+      oninput: function () { buscarEnFiltro(sesion, buscador.value); refrescar(); },
+      onkeydown: function (ev) { if (ev.key === 'Enter') buscador.blur(); }, // guarda el teclado
+    });
+
+    function filaBotones(campo, titulo, botones) {
+      if (!botones.length) return ''; // ningún producto coincide con la búsqueda
+      return el('div', { clase: 'filtro-botones', role: 'group', 'aria-label': titulo }, [
+        el('p', { clase: 'items-subtitulo', texto: titulo }),
+      ].concat(botones.map(function (b) {
+        return el('button', {
+          clase: 'filtro-boton' + (b.activo ? ' elegida' : ''), type: 'button', 'aria-pressed': b.activo ? 'true' : 'false',
+          onclick: function () { alternarFiltro(sesion, campo, b.clave); refrescar(); },
+        }, [b.etiqueta + ' ', el('small', { texto: String(b.cuantos) })]);
+      })));
+    }
+
+    function refrescar() {
+      var v = vistaFiltro(sesion);
+      var marcados = productosElegidos(sesion, venta);
+      var n = v.productos.length;
+      var altoAntes = elegidos.offsetHeight;
+      elegidos.replaceChildren.apply(elegidos, marcados.length
+        ? marcados.map(function (x) { return botonElegido(venta, x, refrescar); })
+        : [el('p', { clase: 'venta-ayuda', texto: 'Aquí se juntan los productos que elijas.' })]);
+      resultados.replaceChildren(
+        filaBotones('marca', 'Marca', v.marcas),
+        filaBotones('tipo', 'Tipo', v.tipos),
+        el('div', { clase: 'filtro-cuenta' }, [
+          el('p', { clase: 'venta-ayuda', texto: n === 0 ? 'Ningún producto coincide.' : n + (n === 1 ? ' producto' : ' productos') }),
+          v.hayFiltros ? el('button', { clase: 'filtro-quitar', type: 'button', texto: 'Quitar filtros',
+            onclick: function () { quitarFiltros(sesion); buscador.value = ''; refrescar(); } }) : null,
+        ]),
+        el('div', { clase: 'filtro-lista' }, v.productos.map(function (x) {
+          var marcado = itemMarcado(sesion, venta, 'producto', x.id);
+          return el('button', {
+            clase: 'opcion filtro-producto' + (marcado ? ' elegida' : ''), type: 'button', 'aria-pressed': marcado ? 'true' : 'false',
+            onclick: function () { alternarItem(sesion, venta, 'producto', x.id); refrescar(); },
+          }, [x.etiqueta, el('small', { texto: x.marca })]);
+        }))
+      );
+      // Si los elegidos ocupan otra línea, la lista no se corre bajo el dedo.
+      if (altoAntes) window.scrollBy(0, elegidos.offsetHeight - altoAntes);
+    }
+
+    refrescar();
+    return el('section', { clase: 'pantalla pantalla-filtro' }, [
+      el('div', { clase: 'filtro-cabeza' }, [
+        el('div', { clase: 'filtro-titulo' }, [
+          el('p', { clase: 'enunciado', texto: venta === 'upsale' ? 'Productos del upsale' : 'Productos que compró' }),
+          el('button', { clase: 'boton boton-principal', type: 'button', texto: 'Listo',
+            onclick: function () { cerrarFiltro(sesion); dibujar(); } }),
+        ]),
+        elegidos,
+        buscador,
+      ]),
+      resultados,
+    ]);
   }
 
   function pantallaClienta() {

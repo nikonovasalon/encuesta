@@ -131,8 +131,8 @@ button { font: inherit; color: inherit; cursor: pointer; touch-action: manipulat
 .campo:focus { outline: none; border-color: var(--marca); }
 
 /* ── Pantalla de ventas (E6b) ───────────────────────────────────────────── */
-/* Grilla de 5 columnas y botones más bajos que las opciones de staff: unos 25 ítems tienen que
-   caber sin scroll con el tablet en horizontal. */
+/* Los servicios van en una grilla de 5 columnas, con botones más bajos que las opciones de staff.
+   Los productos se eligen en el filtro. */
 
 .pantalla-ventas { gap: 16px; }
 
@@ -157,6 +157,40 @@ button { font: inherit; color: inherit; cursor: pointer; touch-action: manipulat
 }
 
 .item-venta { min-height: 50px; padding: 6px 10px; font-size: 1.1rem; line-height: 1.2; }
+
+/* Productos elegidos y filtro a pantalla completa. Título, elegidos y buscador quedan fijos arriba:
+   el teclado tapa la parte de abajo. */
+.elegidos { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.elegido, .boton-agregar, .filtro-boton { min-height: 48px; padding: 8px 16px; border-radius: 999px; font-size: 1.05rem; line-height: 1.2; }
+.elegido { border: 0; background: var(--marca); color: #fff; }
+.boton-agregar { border: 2px solid var(--marca); background: transparent; color: var(--marca); font-weight: 600; }
+
+.pantalla-filtro { gap: 14px; overflow-anchor: none; }
+.filtro-cabeza {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 0;
+  background: var(--fondo);
+}
+.filtro-titulo { display: flex; justify-content: space-between; align-items: center; gap: 16px; }
+.filtro-titulo .boton { min-height: 56px; flex: none; }
+.filtro-elegidos { min-height: 48px; max-height: 104px; overflow-y: auto; }
+.filtro-cabeza .campo { padding: 12px 18px; }
+.filtro-resultados { display: flex; flex-direction: column; gap: 14px; }
+.filtro-botones { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.filtro-botones .items-subtitulo { margin: 0; min-width: 64px; }
+.filtro-boton { border: 2px solid var(--linea); background: var(--superficie); }
+.filtro-boton.elegida { border-color: var(--marca); background: var(--marca); color: #fff; }
+.filtro-boton small { opacity: 0.7; }
+.filtro-cuenta { display: flex; align-items: center; gap: 16px; min-height: 48px; }
+.filtro-quitar { min-height: 48px; padding: 0 8px; border: 0; background: transparent; text-decoration: underline; }
+.filtro-lista { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.filtro-producto { min-height: 60px; padding: 8px 12px; font-size: 1.1rem; line-height: 1.2; text-align: left; }
+.filtro-producto small { display: block; margin-top: 2px; font-size: 0.85rem; opacity: 0.7; }
 
 .acciones-ventas { align-items: center; }
 .acciones-ventas .separador { flex: 1; }
@@ -243,6 +277,7 @@ button { font: inherit; color: inherit; cursor: pointer; touch-action: manipulat
   .escala .numeros { grid-template-columns: repeat(6, 1fr); }
   .acciones-clienta .boton { min-width: 0; flex: 1; padding: 0 20px; }
   .items-venta { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .filtro-lista { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .venta-cabeza { flex-direction: column; align-items: stretch; }
   .si-no { grid-template-columns: 1fr 1fr; }
   .acciones-ventas { flex-wrap: wrap; }

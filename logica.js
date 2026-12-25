@@ -83,6 +83,7 @@ function crearSesion(payload) {
     // de claves 'tipo|categoria|item'.
     ventas: { upsale: null, pedida: null },
     marcados: {},
+    filtro: null, // filtro de productos abierto: { venta, busqueda, marca, tipo }
     id_envio: null,
   };
 }
@@ -166,6 +167,91 @@ function alternarItem(sesion, tipo, categoria, item) {
 
 function itemMarcado(sesion, tipo, categoria, item) {
   return !!sesion.marcados[claveVenta(tipo, categoria, item)];
+}
+
+// ── Filtro de productos ────────────────────────────────────────────────────────────────────
+//
+// Se abre a pantalla completa desde la pantalla de ventas, para un tipo de venta a la vez. Marca y
+// tipo de producto vienen escritos a mano en la hoja; aquí se comparan sin tildes ni mayúsculas.
+
+var SIN_MARCA = 'Sin marca';
+var SIN_TIPO = 'Otros';
+
+function normalizarTexto(texto) {
+  return String(texto || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim().replace(/\s+/g, ' ');
+}
+
+/** Abre el filtro, limpio. Solo con Sí en ese tipo de venta. */
+function abrirFiltro(sesion, venta) {
+  if (sesion.paso !== 'ventas' || sesion.ventas[venta] !== true) return false;
+  sesion.filtro = { venta: venta, busqueda: '', marca: '', tipo: '' };
+  return true;
+}
+
+function cerrarFiltro(sesion) {
+  sesion.filtro = null;
+}
+
+function buscarEnFiltro(sesion, texto) {
+  sesion.filtro.busqueda = texto;
+}
+
+/** Pone una marca o un tipo (`campo`), en lugar del que hubiera. Tocar el activo lo quita. */
+function alternarFiltro(sesion, campo, clave) {
+  sesion.filtro[campo] = sesion.filtro[campo] === clave ? '' : clave;
+}
+
+function quitarFiltros(sesion) {
+  sesion.filtro.busqueda = '';
+  sesion.filtro.marca = '';
+  sesion.filtro.tipo = '';
+}
+
+function productosDe(sesion) {
+  return (sesion.payload.ventas && sesion.payload.ventas.productos || []).map(function (x) {
+    return { id: x.id, etiqueta: x.etiqueta, marca: x.marca || SIN_MARCA, tipo: x.tipo || SIN_TIPO };
+  });
+}
+
+/** Productos marcados de un tipo de venta, sin importar el filtro. */
+function productosElegidos(sesion, venta) {
+  return productosDe(sesion).filter(function (x) { return itemMarcado(sesion, venta, 'producto', x.id); });
+}
+
+/**
+ * Lo que muestra el filtro: los productos que pasan y los botones de marca y de tipo.
+ * Cada botón es { clave, etiqueta, cuantos, activo }; `cuantos` es lo que quedaría al tocarlo, con
+ * la búsqueda y el otro filtro puestos. Los que quedarían en cero no salen, salvo el activo.
+ */
+function vistaFiltro(sesion) {
+  var f = sesion.filtro;
+  var palabras = normalizarTexto(f.busqueda).split(' ');
+  var encontrados = productosDe(sesion).filter(function (x) {
+    var texto = normalizarTexto(x.etiqueta + ' ' + x.marca + ' ' + x.tipo);
+    return palabras.every(function (p) { return texto.indexOf(p) !== -1; });
+  });
+  function pasa(x, campo) { return !f[campo] || normalizarTexto(x[campo]) === f[campo]; }
+
+  function botones(campo, otro, ultimo) {
+    var porClave = {};
+    productosDe(sesion).forEach(function (x) {
+      var clave = normalizarTexto(x[campo]);
+      if (!porClave[clave]) porClave[clave] = { clave: clave, etiqueta: x[campo], cuantos: 0, activo: f[campo] === clave };
+    });
+    encontrados.forEach(function (x) { if (pasa(x, otro)) porClave[normalizarTexto(x[campo])].cuantos++; });
+    var claveUltimo = normalizarTexto(ultimo);
+    return Object.keys(porClave).sort(function (a, b) {
+      if (a === claveUltimo || b === claveUltimo) return a === claveUltimo ? 1 : -1;
+      return a < b ? -1 : 1;
+    }).map(function (k) { return porClave[k]; }).filter(function (b) { return b.cuantos || b.activo; });
+  }
+
+  return {
+    productos: encontrados.filter(function (x) { return pasa(x, 'marca') && pasa(x, 'tipo'); }),
+    marcas: botones('marca', 'tipo', SIN_MARCA),
+    tipos: botones('tipo', 'marca', SIN_TIPO),
+    hayFiltros: !!(f.busqueda || f.marca || f.tipo),
+  };
 }
 
 /** Cada tipo que se pregunta tiene Sí o No, y con Sí, al menos un ítem marcado. */
