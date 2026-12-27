@@ -79,8 +79,9 @@ function crearSesion(payload) {
     paso: 'staff',
     indice: 0, // pantalla de la clienta en curso
     valores: {},
-    // Pantalla de ventas: null = sin responder, true = Sí, false = No. `marcados` es un conjunto
-    // de claves 'tipo|categoria|item'.
+    realizados: {}, // servicio marcado → conjunto de profesionales: { corte: { olga: true } }
+    // Pantalla de ventas: null = sin responder, true = Sí, false = No. `marcados` va de la clave
+    // 'tipo|categoria|item' a la vendedora elegida ('' si nadie la eligió todavía).
     ventas: { upsale: null, pedida: null },
     marcados: {},
     filtro: null, // filtro de productos abierto: { venta, busqueda, marca, tipo }
@@ -94,11 +95,74 @@ function responder(sesion, idPregunta, valor) {
   else sesion.valores[idPregunta] = valor;
 }
 
-/** Servicio y estilista son lo único obligatorio: sin ellos el abandono y el rechazo no miden nada. */
-function staffCompleto(sesion) {
-  return sesion.idsStaff.length > 0 && sesion.idsStaff.every(function (id) {
-    return sesion.valores[id] !== undefined;
+// ── Servicios realizados (ADR 0007) ────────────────────────────────────────────────────────
+//
+// Las preguntas de servicio y de quién atendió no se responden como las demás: se marcan uno o más
+// servicios, y para cada uno, una o más profesionales. Viajan en `servicios_realizados`.
+
+/** Qué preguntas son. Una definición guardada por el código anterior no trae `staff`. */
+function idsRealizados(sesion) {
+  var s = sesion.payload.staff || {};
+  return { servicio: s.id_servicio || 'p_servicio', profesional: s.id_profesional || 'p_estilista' };
+}
+
+function opcionesDe(sesion, idPregunta) {
+  return (sesion.preguntas[idPregunta] && sesion.preguntas[idPregunta].opciones) || [];
+}
+
+/** Todo el equipo, en el orden de la hoja: [{ id, etiqueta }]. */
+function equipoDe(sesion) {
+  return opcionesDe(sesion, idsRealizados(sesion).profesional);
+}
+
+/** Marca o desmarca un servicio. Desmarcarlo olvida quién lo hizo. */
+function alternarServicio(sesion, servicio) {
+  if (sesion.realizados[servicio]) delete sesion.realizados[servicio];
+  else sesion.realizados[servicio] = {};
+}
+
+/** Marca o desmarca a una profesional en un servicio ya marcado. */
+function alternarProfesional(sesion, servicio, profesional) {
+  var quienes = sesion.realizados[servicio];
+  if (!quienes) return;
+  if (quienes[profesional]) delete quienes[profesional];
+  else quienes[profesional] = true;
+}
+
+/** Lo marcado, en el orden de la hoja: [{ servicio, etiqueta, profesionales: [id] }]. */
+function realizadosDe(sesion) {
+  return opcionesDe(sesion, idsRealizados(sesion).servicio)
+    .filter(function (o) { return sesion.realizados[o.id]; })
+    .map(function (o) {
+      var quienes = sesion.realizados[o.id];
+      return {
+        servicio: o.id,
+        etiqueta: o.etiqueta,
+        profesionales: equipoDe(sesion).filter(function (p) { return quienes[p.id]; }).map(function (p) { return p.id; }),
+      };
+    });
+}
+
+/** Ids de quienes atendieron la visita, en el orden de la hoja. */
+function atendieron(sesion) {
+  var realizados = realizadosDe(sesion);
+  return equipoDe(sesion).map(function (p) { return p.id; }).filter(function (id) {
+    return realizados.some(function (r) { return r.profesionales.indexOf(id) !== -1; });
   });
+}
+
+/**
+ * Al menos un servicio, cada uno con quién lo hizo: sin eso el abandono y el rechazo no miden nada.
+ * Si hay otras preguntas en la pantalla de staff, también son obligatorias.
+ */
+function staffCompleto(sesion) {
+  var ids = idsRealizados(sesion);
+  var realizados = realizadosDe(sesion);
+  return realizados.length > 0 &&
+    realizados.every(function (r) { return r.profesionales.length > 0; }) &&
+    sesion.idsStaff.every(function (id) {
+      return id === ids.servicio || id === ids.profesional || sesion.valores[id] !== undefined;
+    });
 }
 
 /** «Siguiente» en la pantalla de staff: pasa a la pantalla de ventas. */
@@ -117,20 +181,22 @@ function volverAStaff(sesion) {
 
 // ── Pantalla de ventas (E6b, ADR 0006) ─────────────────────────────────────────────────────
 //
-// La completa la estilista: si hubo upsale y si la clienta compró productos, y qué ítems. Los
-// ítems vienen del payload (`ventas.servicios` y `ventas.productos`, solo activos). El tablet no
+// La completa el equipo: si hubo upsale y si la clienta compró productos, qué ítems y quién vendió
+// cada uno (puede ser alguien que no atendió). Los ítems vienen del payload (`ventas.servicios` y `ventas.productos`, solo activos). El tablet no
 // manda el Sí/No: «No» es no mandar ítems de ese tipo.
 
 var TIPOS_VENTA = ['upsale', 'pedida'];
 
-/** Ítems de cada grilla: upsale = servicios y después productos; venta pedida = productos. */
+/** Ítems de cada grilla: upsale = servicios (primero los realizados) y después productos; venta pedida = productos. */
 function itemsVentas(sesion) {
   var v = sesion.payload.ventas || {};
   function de(lista, categoria) {
     return (lista || []).map(function (x) { return { categoria: categoria, id: x.id, etiqueta: x.etiqueta }; });
   }
+  var servicios = de(v.servicios, 'servicio');
+  function hecho(x) { return !!sesion.realizados[x.id]; }
   return {
-    upsale: de(v.servicios, 'servicio').concat(de(v.productos, 'producto')),
+    upsale: servicios.filter(hecho).concat(servicios.filter(function (x) { return !hecho(x); }), de(v.productos, 'producto')),
     pedida: de(v.productos, 'producto'),
   };
 }
@@ -160,13 +226,46 @@ function alternarItem(sesion, tipo, categoria, item) {
   var existe = (itemsVentas(sesion)[tipo] || []).some(function (x) { return x.categoria === categoria && x.id === item; });
   if (!existe) return false;
   var k = claveVenta(tipo, categoria, item);
-  if (sesion.marcados[k]) delete sesion.marcados[k];
-  else sesion.marcados[k] = true;
+  if (k in sesion.marcados) delete sesion.marcados[k];
+  else sesion.marcados[k] = '';
   return true;
 }
 
 function itemMarcado(sesion, tipo, categoria, item) {
-  return !!sesion.marcados[claveVenta(tipo, categoria, item)];
+  return claveVenta(tipo, categoria, item) in sesion.marcados;
+}
+
+/** Anota quién vendió un ítem marcado: cualquiera del equipo, una sola. */
+function elegirVendedora(sesion, tipo, categoria, item, profesional) {
+  var k = claveVenta(tipo, categoria, item);
+  if (!(k in sesion.marcados) || !equipoDe(sesion).some(function (p) { return p.id === profesional; })) return false;
+  sesion.marcados[k] = profesional;
+  return true;
+}
+
+/**
+ * Quién vendió un ítem: la elegida o, si nadie eligió y atendió una sola persona, ella. Se calcula
+ * cada vez: si al volver atrás cambia quién atendió, la premarcada cambia también.
+ */
+function vendedoraDe(sesion, tipo, categoria, item) {
+  var elegida = sesion.marcados[claveVenta(tipo, categoria, item)];
+  if (elegida) return elegida;
+  var quienes = atendieron(sesion);
+  return quienes.length === 1 ? quienes[0] : '';
+}
+
+/** El equipo para elegir vendedora: primero quienes atendieron. */
+function equipoParaVender(sesion) {
+  var quienes = atendieron(sesion);
+  function atendio(p) { return quienes.indexOf(p.id) !== -1; }
+  return equipoDe(sesion).filter(atendio).concat(equipoDe(sesion).filter(function (p) { return !atendio(p); }));
+}
+
+/** Etiquetas de los servicios marcados como upsale que no están entre los realizados. */
+function upsalesSinRealizar(sesion) {
+  return itemsVentas(sesion).upsale.filter(function (x) {
+    return x.categoria === 'servicio' && itemMarcado(sesion, 'upsale', 'servicio', x.id) && !sesion.realizados[x.id];
+  }).map(function (x) { return x.etiqueta; });
 }
 
 // ── Filtro de productos ────────────────────────────────────────────────────────────────────
@@ -254,11 +353,12 @@ function vistaFiltro(sesion) {
   };
 }
 
-/** Cada tipo que se pregunta tiene Sí o No, y con Sí, al menos un ítem marcado. */
+/** Cada tipo que se pregunta tiene Sí o No, y con Sí, al menos un ítem marcado y todos con su vendedora. */
 function ventasCompletas(sesion) {
   return tiposVentaVisibles(sesion).every(function (t) {
     if (sesion.ventas[t] === null) return false;
-    return sesion.ventas[t] === false || ventasDe(sesion).some(function (v) { return v.tipo === t; });
+    var suyas = ventasDe(sesion).filter(function (v) { return v.tipo === t; });
+    return sesion.ventas[t] === false || (suyas.length > 0 && suyas.every(function (v) { return v.vendedora; }));
   });
 }
 
@@ -268,7 +368,8 @@ function ventasDe(sesion) {
   var salida = [];
   TIPOS_VENTA.forEach(function (t) {
     items[t].forEach(function (x) {
-      if (itemMarcado(sesion, t, x.categoria, x.id)) salida.push({ tipo: t, categoria: x.categoria, item: x.id });
+      if (!itemMarcado(sesion, t, x.categoria, x.id)) return;
+      salida.push({ tipo: t, categoria: x.categoria, item: x.id, vendedora: vendedoraDe(sesion, t, x.categoria, x.id) });
     });
   });
   return salida;
@@ -327,7 +428,7 @@ function respuestasDe(sesion, ids) {
 /**
  * Cuerpo del POST, sin el secreto: el secreto se agrega al mandar (mandarEnvio), así lo que
  * queda en la cola sirve aunque después se cambie el secreto con ?configurar=1.
- * En un abandono o un rechazo viajan solo las preguntas de staff. Las ventas viajan siempre.
+ * En un abandono o un rechazo viajan solo las preguntas de staff. Los servicios y las ventas viajan siempre.
  */
 function armarEnvio(sesion, estado) {
   var ids = idsDePantalla(sesion.pantallas.staff);
@@ -338,6 +439,9 @@ function armarEnvio(sesion, estado) {
     origen: 'tablet',
     estado: estado,
     respuestas: respuestasDe(sesion, ids),
+    servicios_realizados: realizadosDe(sesion).map(function (r) {
+      return { servicio: r.servicio, profesionales: r.profesionales };
+    }),
     ventas: ventasDe(sesion),
   };
 }
@@ -369,10 +473,10 @@ function rechazar(sesion, idEnvio) {
 
 /**
  * Una versión nueva de la encuesta se aplica solo en la pantalla de staff y antes de que la
- * estilista toque algo: las preguntas no cambian bajo las manos de nadie.
+ * profesional toque algo: las preguntas no cambian bajo las manos de nadie.
  */
 function puedeCambiarVersion(sesion) {
-  return sesion.paso === 'staff' && Object.keys(sesion.valores).length === 0;
+  return sesion.paso === 'staff' && !Object.keys(sesion.valores).length && !Object.keys(sesion.realizados).length;
 }
 
 // Lo que GitHub Pages deja en caché del navegador (max-age=600): antes de eso, recargar de nuevo

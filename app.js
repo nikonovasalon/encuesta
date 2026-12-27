@@ -240,7 +240,7 @@
 
   function alVencerInactividad() {
     if (vista !== 'encuesta' || !sesion || sesion.paso !== 'clienta') return;
-    // Lo que escribió la clienta se descarta; servicio y estilista sí viajan, para la tasa de respuesta.
+    // Lo que escribió la clienta se descarta; los servicios realizados sí viajan, para la tasa de respuesta.
     mandarEnSegundoPlano(abandonar(sesion));
     nuevaSesion();
   }
@@ -327,9 +327,9 @@
     ]));
   }
 
-  // Pantalla de ventas (E6b): la completa la estilista antes de entregar el tablet.
+  // Pantalla de ventas (E6b): la completa el equipo antes de entregar el tablet.
   var TEXTOS_VENTA = {
-    upsale: { pregunta: '¿Hubo upsale?', ayuda: 'Lo que ofreciste y la clienta agregó' },
+    upsale: { pregunta: '¿Hubo upsale?', ayuda: 'Lo que le ofrecieron y la clienta agregó' },
     pedida: { pregunta: '¿La clienta compró productos?', ayuda: 'Productos que pidió por su cuenta' },
   };
 
@@ -388,18 +388,45 @@
         })));
       }
       if (lista.length > servicios.length) {
-        hijos.push(el('div', { clase: 'elegidos' }, productosElegidos(sesion, tipo).map(function (x) {
-          return botonElegido(tipo, x, actualizar);
-        }).concat([
+        hijos.push(el('div', { clase: 'elegidos' }, [
           el('button', { clase: 'boton-agregar', type: 'button', texto: 'Agregar productos',
             onclick: function () { abrirFiltro(sesion, tipo); dibujar(); } }),
-        ])));
+        ]));
       }
-      if (!ventasDe(sesion).some(function (v) { return v.tipo === tipo; })) {
+      var marcados = lista.filter(function (x) { return itemMarcado(sesion, tipo, x.categoria, x.id); });
+      if (marcados.length) {
+        hijos.push(el('div', { clase: 'filas-personas' }, [
+          el('p', { clase: 'items-subtitulo', texto: '¿Quién lo vendió?' }),
+        ].concat(marcados.map(function (x) { return filaVendedora(tipo, x); }))));
+      } else {
         hijos.push(el('p', { clase: 'venta-ayuda', texto: 'Marca al menos uno.' }));
+      }
+      var sinRealizar = tipo === 'upsale' ? upsalesSinRealizar(sesion) : [];
+      if (sinRealizar.length) {
+        hijos.push(el('p', { clase: 'aviso', role: 'status', texto: sinRealizar.join(', ') +
+          (sinRealizar.length === 1 ? ' no está' : ' no están') + ' en los servicios realizados. Si se hizo hoy, vuelve atrás y agrégalo.' }));
       }
     }
     return el('div', { clase: 'bloque-venta' }, hijos);
+  }
+
+  /** Un ítem vendido y el equipo para elegir quién lo vendió. Los productos se quitan aquí; los servicios, en su grilla. */
+  function filaVendedora(tipo, x) {
+    var actual = vendedoraDe(sesion, tipo, x.categoria, x.id);
+    var idFila = ['vendedora', tipo, x.categoria, x.id].join('-');
+    return el('div', { clase: 'fila-personas' }, [
+      x.categoria === 'producto'
+        ? el('button', { clase: 'elegido', type: 'button', id: idFila, texto: x.etiqueta + ' ✕', 'aria-label': 'Quitar ' + x.etiqueta,
+          onclick: function () { alternarItem(sesion, tipo, x.categoria, x.id); actualizar(); } })
+        : el('p', { clase: 'fila-nombre', id: idFila, texto: x.etiqueta }),
+      el('div', { clase: 'personas', role: 'radiogroup', 'aria-label': 'Quién vendió ' + x.etiqueta }, equipoParaVender(sesion).map(function (p) {
+        return el('button', {
+          clase: 'opcion persona' + (p.id === actual ? ' elegida' : ''), type: 'button', role: 'radio',
+          'aria-checked': p.id === actual ? 'true' : 'false', texto: p.etiqueta,
+          onclick: function () { elegirVendedora(sesion, tipo, x.categoria, x.id, p.id); actualizar(); },
+        });
+      })),
+    ]);
   }
 
   /** Un producto elegido: se quita con un toque. */
@@ -513,6 +540,9 @@
   }
 
   function preguntaDe(q) {
+    var staff = idsRealizados(sesion);
+    if (q.id === staff.servicio) return preguntaServicios(q);
+    if (q.id === staff.profesional) return null; // se dibuja dentro de la de servicios
     var idEnunciado = 'enunciado-' + q.id;
     var control;
     if (q.tipo === 'estrellas_5') control = controlEstrellas(q, idEnunciado);
@@ -523,6 +553,41 @@
       el('p', { clase: 'enunciado', id: idEnunciado, texto: q.texto }),
       control,
     ]);
+  }
+
+  /**
+   * Servicios realizados (ADR 0007): cada servicio marcado abre su fila para elegir quién lo hizo.
+   * El texto de la fila sale de la pregunta del equipo: «Corte: ¿quién lo hizo?».
+   */
+  function preguntaServicios(q) {
+    var idEnunciado = 'enunciado-' + q.id;
+    var deQuien = sesion.preguntas[idsRealizados(sesion).profesional];
+    var textoQuien = deQuien ? deQuien.texto.replace(/^(¿?)(.)/, function (_, signo, letra) { return signo + letra.toLowerCase(); }) : '';
+    var filas = realizadosDe(sesion).map(function (r) {
+      var titulo = r.etiqueta + ': ' + textoQuien;
+      return el('div', { clase: 'fila-servicio' }, [
+        el('p', { clase: 'fila-nombre', texto: titulo }),
+        el('div', { clase: 'personas', role: 'group', 'aria-label': titulo }, equipoDe(sesion).map(function (p) {
+          var marcada = r.profesionales.indexOf(p.id) !== -1;
+          return el('button', {
+            clase: 'opcion persona' + (marcada ? ' elegida' : ''), type: 'button',
+            'aria-pressed': marcada ? 'true' : 'false', texto: p.etiqueta,
+            onclick: function () { alternarProfesional(sesion, r.servicio, p.id); actualizar(); },
+          });
+        })),
+      ]);
+    });
+    return el('div', { clase: 'pregunta pregunta-servicios' }, [
+      el('p', { clase: 'enunciado', id: idEnunciado, texto: q.texto }),
+      el('div', { clase: 'opciones', role: 'group', 'aria-labelledby': idEnunciado }, (q.opciones || []).map(function (o) {
+        var marcado = !!sesion.realizados[o.id];
+        return el('button', {
+          clase: 'opcion' + (marcado ? ' elegida' : ''), type: 'button',
+          'aria-pressed': marcado ? 'true' : 'false', texto: o.etiqueta,
+          onclick: function () { alternarServicio(sesion, o.id); actualizar(); },
+        });
+      })),
+    ].concat(filas));
   }
 
   function elegir(q, valor) {
